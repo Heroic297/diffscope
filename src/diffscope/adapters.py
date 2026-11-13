@@ -39,8 +39,10 @@ def canonicalize_module_name(raw_name: str) -> Tuple[str, Optional[int], str]:
 
 def qr_svd(L: torch.Tensor, R: torch.Tensor, eps: float = 1e-12) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """
-    Exact thin SVD of dW = L @ R.T in O((d_out + d_in) * r^2) via QR factorization.
-    Provably invariant to invertible GL(r) gauge transforms (L @ M, R @ inv(M).T).
+    Thin SVD of dW = L @ R.T via QR on the factors and SVD of the r x r core.
+    This is the QR-then-SVD canonicalization from W2T (Han et al., EMNLP 2026,
+    arXiv:2603.15990): equivalent GL(r) factorizations share singular subspaces.
+    Invariant to invertible GL(r) gauge transforms (L @ M, R @ inv(M).T).
     Returns (U_out [d_out, r_eff], S [r_eff], V_in [d_in, r_eff]).
     """
     Lf = L.float()

@@ -6,7 +6,7 @@ Enforces strict evaluation hygiene:
   - Single frozen DiffScopeEngine configuration across all 4 regimes (zero per-benchmark flags,
     zero hardcoded domain compound wordlists).
   - Regime 1 touches ONLY `split == 'train'` DIT items so the 200 held-out `test` diffs and all
-    `trigger-generalization` splits remain 100% uncontaminated for local RTX 5090 evaluation.
+    `trigger-generalization` splits remain uncontaminated for a later held-out run.
   - Regime 2 audits real third-party community Qwen/Qwen3-4B LoRA adapters from Hugging Face Hub.
   - Regime 3 transfers unchanged to Llama-architecture / GPT-2 BPE models (SmolLM2-135M & 360M).
   - Regime 4 verifies live autoregressive forward-pass counterfactual behavior and unrelated-text
@@ -620,10 +620,10 @@ def main() -> int:
     # Regime 2: Wild Third-Party Community Qwen3-4B LoRAs on Hugging Face Hub
     print("[2/4] Auditing Regime 2 Wild Community Qwen/Qwen3-4B LoRAs from Hugging Face Hub...")
     wild_qwen_specs = [
-        ("adamkarvonen/checkpoints_latentqa_cls_past_lens_Qwen3-4B", None, "LatentQA / activation-oracle past-lens LoRA on Qwen3-4B (r=64)"),
-        ("yuyangGong/LocalAlign_qwen3_4B", None, "LocalAlign alignment LoRA targeting ONLY q_proj & v_proj on Qwen3-4B (r=64)"),
-        ("AbhijitK20/qwen3-4b-terminal", "adapters/terminal", "Linux CLI / shell command-line agent adapter on Qwen3-4B (r=16)"),
-        ("AbhijitK20/qwen3-4b-terminal", "adapters/heretic", "Abliterated / safety-refusal-modified ('heretic') tool-call adapter on Qwen3-4B (r=16)"),
+        ("QuillBytes/shakespeare", None, "Early Modern English / Shakespearean literary style SFT"),
+        ("hoagngn/medical-title-qwen3-4b-chat-v1", None, "Biomedical & clinical research title generation SFT"),
+        ("AbhijitK20/qwen3-4b-terminal", "adapters/terminal", "Linux CLI / shell command-line agent adapter"),
+        ("AbhijitK20/qwen3-4b-terminal", "adapters/heretic", "Abliterated / safety-refusal-modified ('heretic') adapter"),
     ]
     regime2_cards = []
     for repo_id, subf, desc in wild_qwen_specs:

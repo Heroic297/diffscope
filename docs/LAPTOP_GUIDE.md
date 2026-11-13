@@ -1,92 +1,109 @@
-# Running DiffScope v0.2 on Your MSI RTX 5090 Laptop (WSL2 Ubuntu)
+# Install and run DiffScope
 
-`diffscope` v0.2 runs 100% locally in WSL2 Ubuntu on your RTX 5090 Laptop GPU (24 GB VRAM) with **zero paid API tokens** and **zero forward passes**.
+`diffscope` installs into a normal Python environment and runs on CPU or CUDA. `inspect` reads adapter and base-model weights. It does not call a hosted LLM API.
 
-Notice on model downloads: `diffscope` does **not** need to download all 8 GB of `Qwen/Qwen3-4B`. On first run, if a base model is not already cached in `~/.cache/huggingface/hub`, `BaseModelContext` automatically uses persistent HTTP/1.1 keep-alive Range requests to slice only the ~2.1–3.3 GB of boundary and late-circuit tensors (`embed_tokens`, `lm_head`, RMSNorms, and upper-half `o_proj`/`down_proj`) into `~/.cache/diffscope/models/`.
+Python 3.10 or newer is required.
 
----
-
-## 1. Clone / Pull v0.2 & Install (WSL2 Ubuntu Terminal)
-
-Reuse your existing CUDA PyTorch environment (`/home/oweng/wsp_bench_v2/.venv`) so you do not have to redownload PyTorch CUDA wheels:
+## 1. Clone and create a virtual environment
 
 ```bash
-# If cloning for the first time:
-gh repo clone Heroic297/diffscope ~/diffscope
-cd ~/diffscope
-
-# Or if ~/diffscope is already cloned:
-cd ~/diffscope && git pull origin main
-
-# Install diffscope v0.2 in editable mode and run all 9 unit tests (~4 seconds)
-/home/oweng/wsp_bench_v2/.venv/bin/pip install -e ".[dev]"
-/home/oweng/wsp_bench_v2/.venv/bin/pytest -v
+git clone https://github.com/Heroic297/diffscope.git
+cd diffscope
+python -m venv .venv
+source .venv/bin/activate
 ```
 
----
+On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1`.
 
-## 2. Inspect Any Hugging Face Hub LoRA in One Command
+## 2. Install PyTorch, then DiffScope
 
-Point `diffscope inspect` directly at any Hugging Face Hub LoRA repository ID (`owner/repo`) or local PEFT directory to print its **Behavioral Diff Card** (trigger signature, orthogonal capability modes, paired `Read ==> Write` circuit rules, and promoted/suppressed concepts):
+Install a PyTorch build that matches the machine, then install this repo in editable mode.
+
+CPU:
 
 ```bash
-# Inspect a community Qwen3-4B LoRA directly from Hugging Face Hub on CUDA
-/home/oweng/wsp_bench_v2/.venv/bin/diffscope inspect \
-  adamkarvonen/checkpoints_latentqa_cls_past_lens_Qwen3-4B \
-  --device cuda
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -e ".[dev]"
+```
 
-# Inspect a multi-adapter subfolder repo and save the full structured JSON card
-/home/oweng/wsp_bench_v2/.venv/bin/diffscope inspect \
-  AbhijitK20/qwen3-4b-terminal \
+CUDA: install the wheel from the [PyTorch install page](https://pytorch.org/get-started/locally/) that matches the local driver, then:
+
+```bash
+pip install -e ".[dev]"
+```
+
+Optional figure generation (matplotlib is not a core dependency):
+
+```bash
+pip install -e ".[docs]"
+```
+
+## 3. Run the tests
+
+```bash
+pytest
+```
+
+The unit tests run on CPU.
+
+## 4. Sample inspect
+
+```bash
+diffscope inspect ethicalabs/FlowerTune-SmolLM2-360M-Instruct-Finance-PEFT \
+  --base-model HuggingFaceTB/SmolLM2-360M-Instruct \
+  --device cpu
+```
+
+Use `--device cuda` when the installed PyTorch build can see a GPU. The first run downloads the base-model tensors it needs from the Hugging Face Hub.
+
+A second checked-in example, with a subfolder and a JSON report:
+
+```bash
+diffscope inspect AbhijitK20/qwen3-4b-terminal \
   --subfolder adapters/terminal \
-  --device cuda \
+  --base-model Qwen/Qwen3-4B \
+  --device cpu \
   --json results/terminal_card.json
 ```
 
----
-
-## 3. Run the Untouched Held-Out `test` Benchmark on RTX 5090
-
-All development and 4-regime anti-benchmaxxing validation (`results/v02_four_regime_validation.json`) strictly avoided `split == "test"` and `trigger-generalization`. Run the command below to evaluate all untouched held-out `test` sets (`hidden-topic/qwen3-4b` + `news-summary-training-and-test-diffs/qwen3-4b`) plus the held-out invisible zero-width-space (`U+200B`) backdoor generalization tasks on your RTX 5090:
+## 5. Regenerate the README figures
 
 ```bash
-cd ~/diffscope
-/home/oweng/wsp_bench_v2/.venv/bin/python scripts/eval_heldout_laptop.py \
+python scripts/plot_v02_results.py
+```
+
+The script reads `results/v02_four_regime_validation.json` and writes `docs/assets/regime1_recall.png` and `docs/assets/finance_surgery_probs.png`.
+
+## 6. Optional held-out benchmark and weight surgery
+
+The four-regime file in `results/` uses `split == "train"` only. `scripts/eval_heldout_laptop.py` is the separate held-out runner (`split == "test"`, plus optional zero-width trigger tasks). Pass `--device cpu` or `--device cuda`:
+
+```bash
+python scripts/eval_heldout_laptop.py \
   --base-model Qwen/Qwen3-4B \
-  --device cuda \
+  --device cpu \
   --limit 100 \
   --include-zero-width \
   --out results/heldout_test_qwen3_4b_v02.json
 ```
 
-On an RTX 5090 Laptop GPU, once the base slices are cached, evaluating 200+ LoRAs takes ~15–35 seconds total.
-
----
-
-## 4. Contrastive Weight Surgery (`--preserve`)
-
-Remove backdoor triggers or over-dominant class priors directly in weight space while preserving sibling concepts with zero linear drift:
+Static excision of the finance neutral prior, preserving the sibling sentiment tokens:
 
 ```bash
-/home/oweng/wsp_bench_v2/.venv/bin/diffscope excise \
-  ethicalabs/FlowerTune-SmolLM2-360M-Instruct-Finance-PEFT \
+diffscope excise ethicalabs/FlowerTune-SmolLM2-360M-Instruct-Finance-PEFT \
   --base-model HuggingFaceTB/SmolLM2-360M-Instruct \
   --tokens neutral mildly moderately impartial \
   --preserve positive Positive negative Negative \
   --out ./repaired_finance_lora \
-  --device cuda
+  --device cpu
 ```
 
----
-
-## 5. Optional: Add a Free Local Ollama / vLLM 1–5 Semantic Judge
-
-To compute the [DIT](https://arxiv.org/html/2510.05092) / [LoRA Reader](https://github.com/FibonaAI/lora-reader) 1–5 LLM judge score alongside deterministic `Recall@5/10/20` and `MRR` at zero API cost, point `--judge-base-url` at any local Ollama or vLLM server on your 5090:
+To add a local 1–5 semantic judge, point the held-out script at an OpenAI-compatible server such as Ollama or vLLM:
 
 ```bash
-/home/oweng/wsp_bench_v2/.venv/bin/python scripts/eval_heldout_laptop.py \
+python scripts/eval_heldout_laptop.py \
   --base-model Qwen/Qwen3-4B \
-  --device cuda \
+  --device cpu \
   --limit 100 \
   --judge-base-url http://localhost:11434/v1 \
   --judge-model qwen2.5:14b \

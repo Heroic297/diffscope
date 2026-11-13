@@ -24,6 +24,9 @@ dependencies = [
 dev = [
     "pytest>=7.4.0",
 ]
+docs = [
+    "matplotlib>=3.8.0",
+]
 
 [project.scripts]
 diffscope = "diffscope.cli:main"

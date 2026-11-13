@@ -9,23 +9,39 @@ For any modified linear projection \(W' = W_0 + \Delta W \in \mathbb{R}^{d_{\tex
 - **Hugging Face PEFT adapters:** Given `lora_A` \(\in \mathbb{R}^{r \times d_{\text{in}}}\), `lora_B` \(\in \mathbb{R}^{d_{\text{out}} \times r}\), and effective scale \(s = \alpha / \sqrt{r}\) (`use_rslora=True`) or \(s = \alpha / r\) (with per-module `alpha_pattern` and `rank_pattern` overrides), we set \(L = \sqrt{s}\,\text{lora\_B}\) and \(R = \sqrt{s}\,\text{lora\_A}^\top\) (transposing first if `fan_in_fan_out=True`).
 - **DIT weight diffs ([Avitan et al., 2025](https://arxiv.org/html/2510.05092)):** Given `(A [r, d_out], B [d_in, r])` scaled by \(1/r\) in the forward hook \(x \mapsto x + \frac{1}{r}(x B) A\), we set \(L = \frac{1}{\sqrt{r}} A^\top\) and \(R = \frac{1}{\sqrt{r}} B\).
 
-As demonstrated in [Symmetry Defeats Auditing](https://ar5iv.labs.arxiv.org/html/2605.27836), any invertible matrix \(M \in GL(r)\) induces an observationally identical adapter \((L', R') = (L M,\; R M^{-\top})\) whose raw `lora_A`/`lora_B` columns can point in arbitrary directions. `diffscope` eliminates this gauge freedom in \(\mathcal{O}((d_{\text{out}} + d_{\text{in}}) r^2 + r^3)\) flops via thin QR decompositions:
+As demonstrated in [Symmetry Defeats Auditing](https://ar5iv.labs.arxiv.org/html/2605.27836), any invertible matrix \(M \in GL(r)\) induces an observationally identical adapter \((L', R') = (L M,\; R M^{-\top})\) whose raw `lora_A`/`lora_B` columns can point in arbitrary directions. DiffScope removes that gauge with the thin QR-then-SVD construction from [W2T (Han et al., EMNLP 2026)](https://aclanthology.org/2026.emnlp-main.158/) ([arXiv:2603.15990](https://arxiv.org/abs/2603.15990)), in \(\mathcal{O}((d_{\text{out}} + d_{\text{in}}) r^2 + r^3)\) flops:
 \[
 L = Q_L T_L, \qquad R = Q_R T_R, \qquad T_L T_R^\top = \hat{U} \Sigma \hat{V}^\top
 \]
-yielding canonical left and right singular bases \(U = Q_L \hat{U}\) and \(V = Q_R \hat{V}\) that depend solely on the operator \(\Delta W = L R^\top\).
+yielding canonical left and right singular bases \(U = Q_L \hat{U}\) and \(V = Q_R \hat{V}\) that depend on the operator \(\Delta W = L R^\top\). W2T tokenizes those components and trains a weight-space Transformer. DiffScope uses the same canonical basis as the input to a frozen vocabulary readout.
 
 ---
 
-## 2. Intrinsic Fractional ZCA Unembedding Whitening & Geometric Function-Word Cone
+## 2. Intrinsic Fractional ZCA Unembedding Whitening & English Stopword Cosine Gate
 
-Transformer unembedding matrices are strongly anisotropic ([All-but-the-Top](https://arxiv.org/abs/1702.01417)) and exhibit high-dimensional hubness ([CSLS](https://arxiv.org/abs/1710.04087)), causing discourse hubs, punctuation clones, and multilingual function words (`usuario`, `utilisateur`) to dominate raw inner products.
+Transformer unembedding matrices are strongly anisotropic ([All-but-the-Top](https://arxiv.org/abs/1702.01417)) and exhibit high-dimensional hubness ([CSLS](https://arxiv.org/abs/1710.04087)). Discourse hubs and punctuation clones can dominate raw inner products.
 
-Let \(\tilde{E}_{\text{lex}} \in \mathbb{R}^{V_\ell \times d}\) denote the centered, Tikhonov row-regularized lexical unembedding matrix (\(\tilde{\sigma}_i = \sqrt{\sigma_i^2 + 0.5\bar{\sigma}^2}\)), with empirical covariance \(\Sigma = \frac{1}{V_\ell} \tilde{E}_{\text{lex}}^\top \tilde{E}_{\text{lex}} = Q \Lambda Q^\top\). `diffscope` v0.2 constructs a fractional ZCA precision operator directly from the base model's own geometry:
+Let row \(i\) of the final-norm-scaled unembedding have mean-centered variance \(v_i\) (mean of squared coordinates). The implementation row-scales by
 \[
-M_{\text{whiten}} = Q (\Lambda + 0.05\,\bar{\lambda} I)^{-0.34} Q^\top, \qquad W_{\text{half}} = Q (\Lambda + 0.05\,\bar{\lambda} I)^{-0.17} Q^\top
+\tilde{\sigma}_i = \sqrt{v_i + 0.5\,\mathrm{median}(v)}.
 \]
-normalized to unit RMS eigenvalue. Simultaneously, `BaseModelContext` constructs a low-rank orthonormal basis \(Q_{\text{func}} \in \mathbb{R}^{d \times 8}\) over closed-class English stopwords and chat-role anchors (`user`, `assistant`, `system`) in whitened embedding space, filtering out cross-lingual function-word and chat-role clones whose projection onto \(Q_{\text{func}}\) exceeds \(\| Q_{\text{func}}^\top \hat{e}_i \|_2 > 0.58\) without requiring per-language wordlists.
+Lexical rows, after that scaling and recentering, have covariance \(\Sigma = Q \Lambda Q^\top\). With default `zca_exponent = 0.34` and ridge level
+\[
+\rho = \max\bigl(\mathrm{median}(\lambda),\; 0.25\,\bar{\lambda},\; 10^{-6}\bigr),
+\]
+the fractional ZCA factors used in code are
+\[
+M_{\text{whiten}} = Q (\Lambda + 0.45\,\rho I)^{-0.34} Q^\top, \qquad W_{\text{half}} = Q (\Lambda + 0.45\,\rho I)^{-0.17} Q^\top.
+\]
+Vocabulary rows are whitened with these operators directly.
+
+`BaseModelContext` also builds an English stopword and chat-role reference set (`STOPWORDS` together with `user`, `users`, `assistant`, `assistants`, and `system`). A vocabulary row leaves the lexical mask when its maximum cosine to those reference input embeddings is at least
+\[
+\max\bigl(0.45,\; 4.5 / \sqrt{d}\bigr).
+\]
+The gate is maximum cosine similarity to those English anchors in input-embedding space.
+
+**Known limitation.** The gate leaves cross-lingual function-word and chat-role clones in the card. On the checked-in [`AbhijitK20/qwen3-4b-terminal`](https://huggingface.co/AbhijitK20/qwen3-4b-terminal) adapter `adapters/terminal` (`results/v02_four_regime_validation.json`), DiffScope still ranks `usuario` in the top concepts and puts `usuario`, `IUser`, `utilisateur`, `usern`, and `usuarios` in capability mode 2 (34.5% energy). `usuario` and `IUser` also remain on `adapters/heretic`. Filtering code is unchanged.
 
 ---
 
@@ -40,8 +56,8 @@ Following the linear residual-stream perspective ([Circuit Insights / WeightLens
    \]
    and extracts its canonical QR-SVD singular pairs \((u_{\ell, k}^{\text{OV}}, v_{\ell, k}^{\text{OV}})\). Notice that for any \(G \in GL(r)\) applied to `v_proj` (\(\Delta L_V G,\; \Delta R_V G^{-\top}\)), \(\Delta W_{\text{OV},\ell}\) is strictly invariant.
 3. **Exact Composite MLP Virtual Writes (`up_proj -> down_proj`):** Similarly forms \(\Delta W_{\text{MLP},\ell} = \bigl(W_{\text{down},\ell} \Delta L_{\text{up},\ell} + \Delta L_{\text{down},\ell}(\Delta R_{\text{down},\ell}^\top \Delta L_{\text{up},\ell})\bigr)\,\Delta R_{\text{up},\ell}^\top\) and extracts its canonical QR-SVD singular pairs.
-4. **Late-Layer Residual Context Readers (\(\ell \ge 0.68 N\)):** RMSNorm-scaled input singular vectors \(g_{\text{norm},\ell} \odot v_{\ell, k}\) across `v_proj` (`0.95`), `up_proj` (`0.75`), `gate_proj` (`0.75`), `k_proj` (`0.35`), and `q_proj` (`0.35`), capturing entity/topic states copied by late attention heads or gated by late MLPs.
-5. **Early-Layer Input-Embedding Readers (\(\ell < \max(2, 0.09 N)\)):** Layer 0–3 input singular vectors projected onto `E_in`, isolating prompt wrappers, `SEP` triggers, and invisible Unicode triggers (`<ZWSP U+200B>`).
+4. **Late-Layer Residual Context Readers (\(\ell \ge \mathrm{round}(0.68 N)\)):** RMSNorm-scaled input singular vectors \(g_{\text{norm},\ell} \odot v_{\ell, k}\) across `v_proj` (`0.95`), `up_proj` (`0.75`), `gate_proj` (`0.75`), `k_proj` (`0.35`), and `q_proj` (`0.35`), capturing entity/topic states copied by late attention heads or gated by late MLPs.
+5. **Early-Layer Input-Embedding Readers:** Input singular vectors on layers \([0, e)\) with \(e = \max\bigl(2, \min(4, \mathrm{round}(0.09 N))\bigr)\), projected onto `E_in`. The window is at most layers 0–3. These directions isolate prompt wrappers, `SEP` triggers, and invisible Unicode triggers (`<ZWSP U+200B>`).
 
 ---
 
@@ -53,7 +69,7 @@ Across a lexical vocabulary of size \(V_\ell\), `diffscope` computes analytic Ga
 \]
 eliminating fixed constants that fail when moving across tokenizers (`151,936` on Qwen3 vs. `49,152` on SmolLM2). Active circuit directions form a non-negative activation matrix \(A \in \mathbb{R}_+^{V_\ell \times M}\):
 
-- **Geometric Cross-Depth Corroboration:** Weights each candidate concept by \((n_{\text{distinct layers}})^{0.42}\), rewarding genuine semantic circuits reinforced across multiple layers over isolated single-layer rank noise.
+- **Geometric Cross-Depth Corroboration:** Direct-writer columns use the depth ramp \(((\ell - \ell_{\text{out}} + 1) / (N - \ell_{\text{out}}))^{0.65}\) with \(\ell_{\text{out}} = \mathrm{round}(0.42 N)\). Late residual readers use the same ramp to the power \(0.55\), starting at \(\mathrm{round}(0.68 N)\). Candidate scores add \(0.65 \sqrt{s_{\text{out}} s_{\text{in}}}\) to output-circuit mass. Here \(0.42\) is the writer-layer start fraction \(\ell_{\text{out}} / N\), and the depth exponents in code are \(0.65\) and \(0.55\).
 - **Dual Circuit-OMP + Whitened Embedding-OMP:** Iteratively selects concept \(i^*\), attenuates circuit columns explained by \(A_{i^*, \cdot}\) (`decay = 0.85`), and penalizes near-synonym/inflection duplicates in whitened embedding space (\(\cos(W_{\text{half}} \hat{e}_j, W_{\text{half}} \hat{e}_{i^*}) > 0.40\)).
 - **Orthogonal Capability Modes & Paired Circuit Rules:** Low-rank SVD of the candidate activation submatrix decomposes polysemantic adapters into orthogonal `CapabilityMode`s (`energy_share`, `peak_layers`, `dominant_channel`, `concepts`), while canonical `(u_out, v_in)` dyads produce human-readable `WHEN [input] ==> PROMOTES [output]` `CircuitRule`s.
 
