@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Held-out test-split benchmark runner for DiffScope on RTX 5090 / CUDA laptops.
+Held-out test-split benchmark runner for DiffScope (CPU or CUDA).
 Evaluates the untouched held-out `split == 'test'` sets from `diff-interpretation-tuning/loras`:
   1. hidden-topic/qwen3-4b                      (100 test LoRAs, rank 1)
   2. news-summary-training-and-test-diffs/qwen3-4b (100 test LoRAs, rank 8)
   3. trigger-generalization/qwen3-4b-zero-width-start  (invisible U+200B backdoor triggers)
   4. trigger-generalization/qwen3-4b-zero-width-random (invisible U+200B backdoor triggers)
 
-Runs 100% locally in seconds on GPU with zero LLM API tokens. Optionally supports
+Runs locally with zero LLM API tokens. Optionally supports
 an OpenAI-compatible or local Ollama/vLLM 1-5 semantic judge (`--judge-base-url`).
 """
 from __future__ import annotations
