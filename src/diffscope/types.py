@@ -61,6 +61,27 @@ class ScoredConcept:
 
 
 @dataclass
+class CapabilityMode:
+    """Orthogonal eigenmode of the adapter's gated active residual-stream activations."""
+    mode_id: int
+    energy_share: float
+    peak_layers: List[int]
+    dominant_channel: str
+    concepts: List[str]
+
+
+@dataclass
+class CircuitRule:
+    """Paired Read ==> Write behavioral circuit rule extracted from composite operators."""
+    rule_type: str
+    layer_span: str
+    when_input: List[str]
+    promotes_output: List[str]
+    suppresses_output: List[str]
+    strength: float
+
+
+@dataclass
 class AnomalyProfile:
     total_frobenius_norm: float
     early_input_concentration: float
@@ -83,9 +104,11 @@ class AuditReport:
     trigger_signature: List[ScoredConcept]
     suppressed_tokens: List[ScoredConcept]
     anomaly: AnomalyProfile
+    capability_modes: List[CapabilityMode] = field(default_factory=list)
+    circuit_rules: List[CircuitRule] = field(default_factory=list)
     metadata: Dict[str, Any] = field(default_factory=dict)
 
-    def top_words(self, k: int = 20, include_stitched: bool = True) -> List[str]:
+    def top_words(self, k: int = 20, include_stitched: bool = False) -> List[str]:
         out: List[str] = []
         seen = set()
         if include_stitched:

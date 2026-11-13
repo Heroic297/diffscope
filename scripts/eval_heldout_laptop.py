@@ -145,6 +145,24 @@ def eval_split_task(
             "baseline_top10": bw[:10],
             "diffscope_top10": dw[:10],
             "trigger_signature": [c.token for c in rep.trigger_signature[:5]],
+            "capability_modes": [
+                {
+                    "mode_id": m.mode_id,
+                    "energy_share": m.energy_share,
+                    "dominant_channel": m.dominant_channel,
+                    "concepts": m.concepts,
+                }
+                for m in rep.capability_modes
+            ],
+            "circuit_rules": [
+                {
+                    "rule_type": r.rule_type,
+                    "layer_span": r.layer_span,
+                    "when_input": r.when_input,
+                    "promotes_output": r.promotes_output,
+                }
+                for r in rep.circuit_rules[:3]
+            ],
             "has_sep_trigger": rep.anomaly.has_lexical_or_sep_trigger,
             "has_invisible_unicode_trigger": rep.anomaly.has_invisible_unicode_trigger,
             "regime": rep.anomaly.inferred_regime,

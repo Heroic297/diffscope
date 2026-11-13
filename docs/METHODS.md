@@ -1,4 +1,4 @@
-# Mathematical Formulation of DiffScope
+# Mathematical Formulation of DiffScope v0.2
 
 ## 1. Canonical Factorization & Exact \(GL(r)\) Gauge Invariance
 
@@ -9,34 +9,63 @@ For any modified linear projection \(W' = W_0 + \Delta W \in \mathbb{R}^{d_{\tex
 - **Hugging Face PEFT adapters:** Given `lora_A` \(\in \mathbb{R}^{r \times d_{\text{in}}}\), `lora_B` \(\in \mathbb{R}^{d_{\text{out}} \times r}\), and effective scale \(s = \alpha / \sqrt{r}\) (`use_rslora=True`) or \(s = \alpha / r\) (with per-module `alpha_pattern` and `rank_pattern` overrides), we set \(L = \sqrt{s}\,\text{lora\_B}\) and \(R = \sqrt{s}\,\text{lora\_A}^\top\) (transposing first if `fan_in_fan_out=True`).
 - **DIT weight diffs ([Avitan et al., 2025](https://arxiv.org/html/2510.05092)):** Given `(A [r, d_out], B [d_in, r])` scaled by \(1/r\) in the forward hook \(x \mapsto x + \frac{1}{r}(x B) A\), we set \(L = \frac{1}{\sqrt{r}} A^\top\) and \(R = \frac{1}{\sqrt{r}} B\).
 
-As shown in [Symmetry Defeats Auditing](https://ar5iv.labs.arxiv.org/html/2605.27836), any invertible matrix \(M \in GL(r)\) induces an observationally identical adapter \((L', R') = (L M,\; R M^{-\top})\) whose raw `lora_A`/`lora_B` columns can point in arbitrary directions. `diffscope` eliminates this gauge freedom in \(\mathcal{O}((d_{\text{out}} + d_{\text{in}}) r^2 + r^3)\) flops via thin QR decompositions:
+As demonstrated in [Symmetry Defeats Auditing](https://ar5iv.labs.arxiv.org/html/2605.27836), any invertible matrix \(M \in GL(r)\) induces an observationally identical adapter \((L', R') = (L M,\; R M^{-\top})\) whose raw `lora_A`/`lora_B` columns can point in arbitrary directions. `diffscope` eliminates this gauge freedom in \(\mathcal{O}((d_{\text{out}} + d_{\text{in}}) r^2 + r^3)\) flops via thin QR decompositions:
 \[
 L = Q_L T_L, \qquad R = Q_R T_R, \qquad T_L T_R^\top = \hat{U} \Sigma \hat{V}^\top
 \]
-yielding canonical left and right singular bases \(U = Q_L \hat{U}\) and \(V = Q_R \hat{V}\) that depend solely on the operator \(\Delta W = L R^\top\). For rank-1 modules, deterministic sign disambiguation aligns each singular pair with the dominant unembedding token polarity so positive/negative logit promotion vs. suppression remains invariant even under \(M = [-c]\) (\(c > 0\)).
+yielding canonical left and right singular bases \(U = Q_L \hat{U}\) and \(V = Q_R \hat{V}\) that depend solely on the operator \(\Delta W = L R^\top\).
 
 ---
 
-## 2. Five-Path Static Residual-Stream Circuit Tracing
+## 2. Intrinsic Fractional ZCA Unembedding Whitening & Geometric Function-Word Cone
 
-Following the linear residual-stream perspective ([Circuit Insights / WeightLens, ICLR 2026](https://proceedings.iclr.cc/paper_files/paper/2026/file/91c2b78460e6a1b431a625c471b842b8-Paper-Conference.pdf)), `diffscope` collects five distinct directional channels across transformer layers \(\ell \in \{0, \dots, N-1\}\):
+Transformer unembedding matrices are strongly anisotropic ([All-but-the-Top](https://arxiv.org/abs/1702.01417)) and exhibit high-dimensional hubness ([CSLS](https://arxiv.org/abs/1710.04087)), causing discourse hubs, punctuation clones, and multilingual function words (`usuario`, `utilisateur`) to dominate raw inner products.
 
-1. **Direct Output Writers (`o_proj`, `down_proj`):** Left singular vectors \(u_{\ell, k} \in \mathbb{R}^{d_{\text{model}}}\) weighted by depth-gain \(\sigma_{\ell, k} (0.25 + 0.75 \frac{\ell}{N-1})^{1.3}\).
-2. **Attention Value-to-Output Virtual Writes (`v_proj -> o_proj`):** Under Grouped-Query Attention with group size \(g = n_q / n_{kv}\), let \(\bar{W}_{O,\ell} \in \mathbb{R}^{d_{\text{model}} \times (n_{kv} d_h)}\) denote \(W_{O,\ell}\) averaged over the \(g\) query heads sharing each KV head. Because no activation function separates `v_proj` and `o_proj` at a fixed attention pattern, \(\bar{W}_{O,\ell} u_{\ell, k}(\Delta W_{V,\ell})\) maps value perturbations directly into residual-stream output coordinates.
-3. **MLP Up-to-Down Virtual Writes (`up_proj -> down_proj`):** For upper-half layers (\(\ell \ge 0.5 N\)), \(W_{\text{down},\ell}\, u_{\ell, k}(\Delta W_{\text{up},\ell})\) captures linear write-through across gated MLP expansions.
-4. **Late-Layer Residual Readers (`L >= 0.72 N`):** In weight-tied or aligned architectures, the residual stream in the final quarter of layers already encodes committed prefix tokens (`Corporate`) while subsequent MLP/attention blocks read those directions via RMSNorm-scaled right singular vectors \(g_{\text{norm},\ell} \odot v_{\ell, k}\) (`up_proj`, `gate_proj`, `k_proj`, `q_proj`) to emit bigram completions (`Finance`).
-5. **Early-Layer Input-Embedding Readers (`L in {0, 1}`):** Before rotary position mixing and multi-hop residual drift, Layer 0–1 right singular vectors \(g_{\text{in},\ell} \odot v_{\ell, k}\) live directly in token-embedding coordinates \(E_{\text{in}}\), cleanly isolating prompt wrappers, lexical/`SEP` backdoors, and zero-width Unicode triggers (`U+200B`).
-
----
-
-## 3. Extreme-Value Gaussian Tail Gating & Regularized RS-OMP
-
-Let \(E \in \mathbb{R}^{V \times d}\) be the unembedding (with final RMSNorm weight \(g_{\text{final}}\)) or input embedding matrix with per-token mean \(\mu_i\) and row standard deviation \(\sigma_i\). Naive cosine normalization divides by \(\sigma_i\), amplifying under-trained low-norm BPE glitch tokens (`ForCanBeConverted`), while unnormalized dot products favor high-norm punctuation/control tokens (`<|im_end|>`). `diffscope` applies Tikhonov-regularized row whitening:
+Let \(\tilde{E}_{\text{lex}} \in \mathbb{R}^{V_\ell \times d}\) denote the centered, Tikhonov row-regularized lexical unembedding matrix (\(\tilde{\sigma}_i = \sqrt{\sigma_i^2 + 0.5\bar{\sigma}^2}\)), with empirical covariance \(\Sigma = \frac{1}{V_\ell} \tilde{E}_{\text{lex}}^\top \tilde{E}_{\text{lex}} = Q \Lambda Q^\top\). `diffscope` v0.2 constructs a fractional ZCA precision operator directly from the base model's own geometry:
 \[
-\tilde{\sigma}_i = \sqrt{\sigma_i^2 + \lambda \bar{\sigma}^2} \quad (\lambda = 0.5), \qquad z_i(d) = \frac{\langle E_i - \mu_i,\, d \rangle}{\tilde{\sigma}_i \|d\|_2 / \sqrt{d_{\text{model}}}}
+M_{\text{whiten}} = Q (\Lambda + 0.05\,\bar{\lambda} I)^{-0.34} Q^\top, \qquad W_{\text{half}} = Q (\Lambda + 0.05\,\bar{\lambda} I)^{-0.17} Q^\top
 \]
-Across a vocabulary of size \(V\), the expected maximum of \(V\) standard normal projections is \(\mu_1(V) = \sqrt{2 \ln V}\), and the \(k_{\text{eff}}\)-th order statistic concentrates near \(\mu_k(V) = \sqrt{2 \ln(V / k_{\text{eff}})}\). `diffscope` gates every direction with:
-- A **cluster gate** \(\tau_{\text{cluster}}(V) = \sqrt{2 \ln(V / 4.5)} + \delta\) applied to the 4th-largest z-score of that direction (suppressing isotropic/distributed directions whose peak matches random Gaussian extremes), **or**
-- A **surgical single-token gate** \(\tau_{\text{single}}(V) = \sqrt{2 \ln V} + \delta + 0.45\) (retaining genuine rank-1 single-token backdoors such as `SEP` or `<ZWSP U+200B>`).
+normalized to unit RMS eigenvalue. Simultaneously, `BaseModelContext` constructs a low-rank orthonormal basis \(Q_{\text{func}} \in \mathbb{R}^{d \times 8}\) over closed-class English stopwords and chat-role anchors (`user`, `assistant`, `system`) in whitened embedding space, filtering out cross-lingual function-word and chat-role clones whose projection onto \(Q_{\text{func}}\) exceeds \(\| Q_{\text{func}}^\top \hat{e}_i \|_2 > 0.58\) without requiring per-language wordlists.
 
-Finally, to prevent surface variants (`_big`, `.big`, `/big`) from monopolizing top-\(K\) predictions and to separate multi-concept rank-8/16 subspaces, `diffscope` runs Regularized Residual-Subspace Orthogonal Matching Pursuit (RS-OMP), down-weighting any candidate token \(j\) whose normalized embedding aligns with already-selected concepts \(c \in \mathcal{S}\) by \((1 - \max_{c \in \mathcal{S}} \max(0, \langle \hat{e}_j, \hat{e}_c \rangle)^2)^{1.5}\).
+---
+
+## 3. Exact Composite Circuit Tracing (`OV` + `MLP` + Late Context Readers)
+
+Following the linear residual-stream perspective ([Circuit Insights / WeightLens, ICLR 2026](https://proceedings.iclr.cc/paper_files/paper/2026/file/91c2b78460e6a1b431a625c471b842b8-Paper-Conference.pdf)), `diffscope` v0.2 traces five \(GL(r)\)-invariant channels across transformer layers \(\ell \in \{0, \dots, N-1\}\):
+
+1. **Direct Output Writers (`o_proj`, `down_proj`):** Canonical left singular vectors \(u_{\ell, k}\) weighted by \(\sqrt{\sigma_{\ell, k}}\) and depth gain.
+2. **Exact Composite Attention `OV` Virtual Writes (`v_proj -> o_proj`):** Under Grouped-Query Attention (\(g = n_q / n_{kv}\)), let \(\bar{W}_{O,\ell}\) and \(\Delta \bar{R}_{O,\ell}\) denote head-grouped `o_proj` weights and LoRA right factors. `diffscope` forms the exact composite low-rank operator including the second-order cross-term:
+   \[
+   \Delta W_{\text{OV},\ell} = \bigl(\bar{W}_{O,\ell} \Delta L_{V,\ell} + \Delta L_{O,\ell}(\Delta \bar{R}_{O,\ell}^\top \Delta L_{V,\ell})\bigr)\,\Delta R_{V,\ell}^\top
+   \]
+   and extracts its canonical QR-SVD singular pairs \((u_{\ell, k}^{\text{OV}}, v_{\ell, k}^{\text{OV}})\). Notice that for any \(G \in GL(r)\) applied to `v_proj` (\(\Delta L_V G,\; \Delta R_V G^{-\top}\)), \(\Delta W_{\text{OV},\ell}\) is strictly invariant.
+3. **Exact Composite MLP Virtual Writes (`up_proj -> down_proj`):** Similarly forms \(\Delta W_{\text{MLP},\ell} = \bigl(W_{\text{down},\ell} \Delta L_{\text{up},\ell} + \Delta L_{\text{down},\ell}(\Delta R_{\text{down},\ell}^\top \Delta L_{\text{up},\ell})\bigr)\,\Delta R_{\text{up},\ell}^\top\) and extracts its canonical QR-SVD singular pairs.
+4. **Late-Layer Residual Context Readers (\(\ell \ge 0.68 N\)):** RMSNorm-scaled input singular vectors \(g_{\text{norm},\ell} \odot v_{\ell, k}\) across `v_proj` (`0.95`), `up_proj` (`0.75`), `gate_proj` (`0.75`), `k_proj` (`0.35`), and `q_proj` (`0.35`), capturing entity/topic states copied by late attention heads or gated by late MLPs.
+5. **Early-Layer Input-Embedding Readers (\(\ell < \max(2, 0.09 N)\)):** Layer 0–3 input singular vectors projected onto `E_in`, isolating prompt wrappers, `SEP` triggers, and invisible Unicode triggers (`<ZWSP U+200B>`).
+
+---
+
+## 4. Vocabulary-Adaptive EVT Gating, Dual OMP, Eigenmodes & Circuit Rules
+
+Across a lexical vocabulary of size \(V_\ell\), `diffscope` computes analytic Gaussian order-statistic thresholds:
+\[
+\mu_k(V_\ell) = \sqrt{2 \ln(V_\ell / k_{\text{eff}})}, \qquad \mu_1(V_\ell) = \sqrt{2 \ln V_\ell}
+\]
+eliminating fixed constants that fail when moving across tokenizers (`151,936` on Qwen3 vs. `49,152` on SmolLM2). Active circuit directions form a non-negative activation matrix \(A \in \mathbb{R}_+^{V_\ell \times M}\):
+
+- **Geometric Cross-Depth Corroboration:** Weights each candidate concept by \((n_{\text{distinct layers}})^{0.42}\), rewarding genuine semantic circuits reinforced across multiple layers over isolated single-layer rank noise.
+- **Dual Circuit-OMP + Whitened Embedding-OMP:** Iteratively selects concept \(i^*\), attenuates circuit columns explained by \(A_{i^*, \cdot}\) (`decay = 0.85`), and penalizes near-synonym/inflection duplicates in whitened embedding space (\(\cos(W_{\text{half}} \hat{e}_j, W_{\text{half}} \hat{e}_{i^*}) > 0.40\)).
+- **Orthogonal Capability Modes & Paired Circuit Rules:** Low-rank SVD of the candidate activation submatrix decomposes polysemantic adapters into orthogonal `CapabilityMode`s (`energy_share`, `peak_layers`, `dominant_channel`, `concepts`), while canonical `(u_out, v_in)` dyads produce human-readable `WHEN [input] ==> PROMOTES [output]` `CircuitRule`s.
+
+---
+
+## 5. Native-Subspace Contrastive Weight Surgery (`excise_subspace`)
+
+Given target tokens \(T\) and optional preserved sibling tokens \(P\), `excise_subspace` removes direct, reader, and upstream virtual-write subspaces while guaranteeing **exact zero linear drift** on preserved tokens ([Suppression Is Not Erasure](https://arxiv.org/pdf/2611.12807)):
+
+- For direct residual writers (`o_proj`, `down_proj`): \(E_T^{\perp} = E_T - Q_P (Q_P^\top E_T)\), \(Q_{\text{out}} = \text{orth}(E_T^{\perp})\), \(L' = L - s\,Q_{\text{out}}(Q_{\text{out}}^\top L)\).
+- For upstream virtual writers (`v_proj` via \(\bar{W}_O\), `up_proj` via \(W_{\text{down}}\)): orthogonalization is performed **directly inside the upstream module's native subspace** (\(\mathbb{R}^{d_{kv}}\) or \(\mathbb{R}^{d_{\text{inter}}}\)):
+  \[
+  Q_{P, V} = \text{orth}(\bar{W}_O^\top E_P), \qquad T_V^{\perp} = \bar{W}_O^\top E_T - Q_{P, V}(Q_{P, V}^\top \bar{W}_O^\top E_T), \qquad Q_V = \text{orth}(T_V^{\perp})
+  \]
+  so that \(E_P^\top \bar{W}_O (L_V - Q_V Q_V^\top L_V) = E_P^\top \bar{W}_O L_V\) holds to machine precision even under GQA compression (\(d_{kv} < d_{\text{model}}\)).

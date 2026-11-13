@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional, Tuple, Union
 import torch
 from safetensors import safe_open
 
+from .model_io import _http_get_bytes
 from .types import FactorizedDiff, LowRankFactor, ModuleSVD
 
 _LAYER_RE = re.compile(r"(?:^|\.)layers\.(\d+)\.(.+)$")
@@ -106,15 +107,70 @@ def load_dit_weight_diff(
     )
 
 
-def load_peft_adapter(
-    path_or_dir: Union[str, Path],
+def load_hf_peft_adapter(
+    repo_id: str,
+    subfolder: Optional[str] = None,
     base_model_override: Optional[str] = None,
+    revision: str = "main",
+    cache_root: Optional[Union[str, Path]] = None,
 ) -> FactorizedDiff:
     """
-    Load a standard Hugging Face PEFT LoRA directory or .safetensors/.bin file.
+    Download and cache only `adapter_config.json` and `adapter_model.safetensors` (or `.bin`)
+    from a Hugging Face Hub repository (with optional `subfolder`) and return a FactorizedDiff.
+    """
+    root = Path(cache_root) if cache_root else Path(
+        os.environ.get("DIFFSCOPE_ADAPTER_CACHE", Path.home() / ".cache" / "diffscope" / "adapters")
+    )
+    sub_clean = subfolder.strip("/") if subfolder else ""
+    slug = repo_id.replace("/", "--") + (f"__{sub_clean.replace('/', '--')}" if sub_clean else "")
+    out_dir = root / slug
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    url_prefix = f"https://huggingface.co/{repo_id}/resolve/{revision}"
+    if sub_clean:
+        url_prefix = f"{url_prefix}/{sub_clean}"
+
+    cfg_dest = out_dir / "adapter_config.json"
+    if not cfg_dest.exists():
+        cfg_bytes, _, _ = _http_get_bytes(f"{url_prefix}/adapter_config.json", timeout=30.0)
+        cfg_dest.write_bytes(cfg_bytes)
+
+    st_dest = out_dir / "adapter_model.safetensors"
+    bin_dest = out_dir / "adapter_model.bin"
+    if not st_dest.exists() and not bin_dest.exists():
+        try:
+            w_bytes, _, _ = _http_get_bytes(f"{url_prefix}/adapter_model.safetensors", timeout=90.0)
+            st_dest.write_bytes(w_bytes)
+        except Exception:
+            w_bytes, _, _ = _http_get_bytes(f"{url_prefix}/adapter_model.bin", timeout=90.0)
+            bin_dest.write_bytes(w_bytes)
+
+    diff = load_peft_adapter(out_dir, base_model_override=base_model_override)
+    diff.metadata["hf_repo_id"] = repo_id
+    if sub_clean:
+        diff.metadata["hf_subfolder"] = sub_clean
+    return diff
+
+
+def load_peft_adapter(
+    path_or_repo: Union[str, Path],
+    base_model_override: Optional[str] = None,
+    subfolder: Optional[str] = None,
+) -> FactorizedDiff:
+    """
+    Load a standard Hugging Face PEFT LoRA from a local directory, .safetensors/.bin file,
+    or directly from a remote Hugging Face Hub repo ID (`owner/repo`).
     Supports lora_alpha, r, use_rslora, alpha_pattern, r_pattern, and fan_in_fan_out.
     """
-    p = Path(path_or_dir)
+    p = Path(path_or_repo)
+    if subfolder and p.exists() and (p / subfolder).exists():
+        p = p / subfolder
+    elif not p.exists():
+        repo_str = str(path_or_repo)
+        if "/" in repo_str and not repo_str.startswith(("/", ".")):
+            return load_hf_peft_adapter(repo_str, subfolder=subfolder, base_model_override=base_model_override)
+        raise FileNotFoundError(f"Adapter path not found: {path_or_repo}")
+
     cfg: Dict[str, Any] = {}
     if p.is_dir():
         cfg_path = p / "adapter_config.json"
@@ -148,6 +204,8 @@ def load_peft_adapter(
     lora_A_map: Dict[str, torch.Tensor] = {}
     lora_B_map: Dict[str, torch.Tensor] = {}
     for k, t in raw_tensors.items():
+        if t.ndim != 2:
+            continue
         if "lora_A" in k:
             cname, _, _ = canonicalize_module_name(k)
             lora_A_map[cname] = t
@@ -164,8 +222,7 @@ def load_peft_adapter(
     for cname in sorted(set(lora_A_map.keys()) & set(lora_B_map.keys())):
         tA = lora_A_map[cname].float()
         tB = lora_B_map[cname].float()
-        if fan_in_fan_out:
-            # Transposed storage: A is [d_in, r], B is [r, d_out]
+        if fan_in_fan_out or (tA.shape[0] != tB.shape[1] and tA.shape[1] == tB.shape[0]):
             tA = tA.T.contiguous()
             tB = tB.T.contiguous()
         r = int(tA.shape[0])

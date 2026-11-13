@@ -1,18 +1,17 @@
 from __future__ import annotations
 
 import io
-import os
 import pickle
 import struct
-import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, Optional, Tuple
 
 import pandas as pd
 import torch
 
 from .adapters import load_dit_weight_diff
+from .model_io import _http_get_bytes
 from .types import FactorizedDiff
 
 DIT_HF_REPO = "diff-interpretation-tuning/loras"
@@ -24,22 +23,11 @@ _STORAGE_DTYPES = {
 }
 
 
-def _hdrs(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
-    h: Dict[str, str] = {"User-Agent": "diffscope/0.1"}
-    tok = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
-    if tok:
-        h["Authorization"] = f"Bearer {tok}"
-    if extra:
-        h.update(extra)
-    return h
-
-
 class _HTTPSeekable(io.RawIOBase):
     def __init__(self, url: str) -> None:
-        req = urllib.request.Request(url, headers=_hdrs({"Range": "bytes=0-0"}))
-        with urllib.request.urlopen(req, timeout=30) as r:
-            self.final_url = r.geturl()
-            self.size = int(r.headers["Content-Range"].split("/")[-1])
+        _, final_url, hdrs = _http_get_bytes(url, headers={"Range": "bytes=0-0"}, timeout=30.0)
+        self.final_url = final_url
+        self.size = int(hdrs["content-range"].split("/")[-1])
         self.pos = 0
 
     def seekable(self) -> bool:
@@ -64,9 +52,7 @@ class _HTTPSeekable(io.RawIOBase):
         if self.pos >= self.size:
             return b""
         end = self.size - 1 if size < 0 else min(self.size - 1, self.pos + size - 1)
-        req = urllib.request.Request(self.final_url, headers=_hdrs({"Range": f"bytes={self.pos}-{end}"}))
-        with urllib.request.urlopen(req, timeout=60) as r:
-            data = r.read()
+        data, _, _ = _http_get_bytes(self.final_url, headers={"Range": f"bytes={self.pos}-{end}"}, timeout=60.0)
         self.pos += len(data)
         return data
 
@@ -99,7 +85,8 @@ class _StubUnpickler(pickle.Unpickler):
 
 def fetch_dit_index(task_subpath: str, repo_id: str = DIT_HF_REPO) -> pd.DataFrame:
     url = f"https://huggingface.co/{repo_id}/resolve/main/{task_subpath}/index.csv"
-    return pd.read_csv(url)
+    csv_bytes, _, _ = _http_get_bytes(url, timeout=30.0)
+    return pd.read_csv(io.BytesIO(csv_bytes))
 
 
 def iter_dit_remote_diffs(
@@ -112,8 +99,8 @@ def iter_dit_remote_diffs(
     repo_id: str = DIT_HF_REPO,
 ) -> Iterator[FactorizedDiff]:
     """
-    Stream FactorizedDiff objects from diff-interpretation-tuning/loras over HTTP Range
-    requests without downloading full multi-GB .pt shards.
+    Stream FactorizedDiff objects from diff-interpretation-tuning/loras over persistent
+    HTTP Range connections without downloading full multi-GB .pt shards.
     Strictly enforces `row['split'] == split` to prevent train/test leakage.
     """
     df = fetch_dit_index(task_subpath, repo_id=repo_id)
@@ -143,9 +130,7 @@ def iter_dit_remote_diffs(
             zi = zf.getinfo(f"{prefix}/data/{k}")
             dtype, bpe = _STORAGE_DTYPES[needed_keys[k].stype]
             end = min(raw.size - 1, zi.header_offset + 512 + len(zi.filename) + zi.file_size)
-            req = urllib.request.Request(raw.final_url, headers=_hdrs({"Range": f"bytes={zi.header_offset}-{end}"}))
-            with urllib.request.urlopen(req, timeout=60) as r:
-                buf = r.read()
+            buf, _, _ = _http_get_bytes(raw.final_url, headers={"Range": f"bytes={zi.header_offset}-{end}"}, timeout=60.0)
             fn_len, ex_len = struct.unpack_from("<HH", buf, 26)
             ds = 30 + fn_len + ex_len
             nbytes = needed_keys[k].numel * bpe
